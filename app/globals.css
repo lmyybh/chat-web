@@ -1989,3 +1989,9 @@ select:focus {
     justify-content: flex-end;
   }
 }
+
+.markdown-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}

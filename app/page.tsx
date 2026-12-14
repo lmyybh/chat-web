@@ -42,8 +42,8 @@ import xmlLanguage from "highlight.js/lib/languages/xml";
 import yamlLanguage from "highlight.js/lib/languages/yaml";
 import { CSSProperties, FormEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { type Components } from "react-markdown";
+import { MessageMarkdown } from "./message-markdown";
 import { API_SESSION_COOKIE, API_SESSION_HEADER } from "./lib/api-session";
 import { ModelRow } from "./components/model-row";
 import { buildCompletionMessages } from "./lib/completion";
@@ -2741,9 +2741,9 @@ function MessageView({
                 />
               )}
               <div className="markdown-body">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={createMarkdownComponents(onCopyText)}>
+                <MessageMarkdown components={createMarkdownComponents(onCopyText)}>
                   {message.content || (message.status === "streaming" ? " " : "")}
-                </ReactMarkdown>
+                </MessageMarkdown>
               </div>
             </>
           ) : (
@@ -2807,9 +2807,9 @@ function ReasoningPanel({
       </button>
       {open && (
         <div className="reasoning-content">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={createMarkdownComponents(onCopyText)}>
+          <MessageMarkdown components={createMarkdownComponents(onCopyText)}>
             {message.reasoningContent || ""}
-          </ReactMarkdown>
+          </MessageMarkdown>
         </div>
       )}
     </section>
