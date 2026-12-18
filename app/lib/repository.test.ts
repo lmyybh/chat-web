@@ -14,6 +14,7 @@ import {
   deleteModel,
   editUserMessageAndTruncate,
   getWorkspace,
+  getThinkingParams,
   moveChat,
   renameChat,
   updateDefaultSystemPrompt,
@@ -245,5 +246,33 @@ describe("repository", () => {
       model: "glm-4.5",
       providerId: "local",
     });
+  });
+});
+
+describe("thinking configuration", () => {
+  it("keeps historical models on dual switches and omits parameters for new models", () => {
+    const model = getWorkspace().models[0];
+    getDb().prepare("UPDATE models SET thinking_config = NULL WHERE id = ?").run(model.id);
+    expect(getWorkspace().models[0].thinking?.preset).toBe("legacy");
+    expect(getThinkingParams(model.id, model.providerId, model.model, "off")).toEqual({
+      enable_thinking: false, chat_template_kwargs: { enable_thinking: false },
+    });
+    const { modelId } = createModel({ name: "another", providerId: model.providerId, model: model.model });
+    expect(getThinkingParams(modelId, model.providerId, model.model, "default")).toEqual({});
+  });
+
+  it("remembers the chosen mode per response and keeps custom parameters on rename", () => {
+    const model = getWorkspace().models[0];
+    const params = { chat_template_kwargs: { enable_thinking: true }, thinking_budget: 512 };
+    const thinking = { preset: "custom", defaultMode: "fast", modes: [{ id: "fast", label: "快速", params }] };
+    updateModel(model.id, { ...model, thinking });
+    updateModel(model.id, { name: "renamed", model: model.model, providerId: model.providerId });
+    const { chatId } = createChat();
+    appendMessage({ chatId, role: "assistant", content: "OK", thinkingModeId: "fast" });
+    resetDbConnectionForTests();
+    expect(getWorkspace().defaultGroup.chats[0].messages[0].thinkingModeId).toBe("fast");
+    expect(getThinkingParams(model.id, model.providerId, model.model, "fast")).toEqual(params);
+    expect(() => getThinkingParams(model.id, "other", model.model, "fast")).toThrow();
+    expect(() => getThinkingParams(model.id, model.providerId, model.model, "missing")).toThrow();
   });
 });

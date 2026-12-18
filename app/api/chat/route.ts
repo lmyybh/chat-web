@@ -1,8 +1,10 @@
+import { parseSseEvent, readDelta, readError } from "../../lib/provider-stream";
 import { NextResponse } from "next/server";
 import { validateApiMutationRequest } from "../../lib/api-security";
 import { buildChatProviderRequestBody } from "../../lib/model-call-parameters";
 import { getProvider, getProviderAuthHeader } from "../../lib/providers";
 import { CompletionMessage } from "../../lib/types";
+import { getThinkingParams } from "../../lib/repository";
 import { randomUUID } from "crypto";
 
 type ChatRequest = {
@@ -10,17 +12,14 @@ type ChatRequest = {
   model: string;
   messages: CompletionMessage[];
   enableThinking?: boolean;
+  modelId?: string;
+  thinkingModeId?: string;
 };
 
 type ProviderError = {
   error?: {
     message?: string;
   };
-};
-
-type StreamEvent = {
-  event: string;
-  data: string[];
 };
 
 export async function POST(request: Request) {
@@ -41,6 +40,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: validationError }, { status: 400 });
   }
 
+  let thinkingParams;
+  if (body.modelId !== undefined || body.thinkingModeId !== undefined) {
+    if (typeof body.modelId !== "string" || typeof body.thinkingModeId !== "string" || body.enableThinking !== undefined) {
+      return NextResponse.json({ error: "Invalid thinking mode." }, { status: 400 });
+    }
+    try {
+      thinkingParams = getThinkingParams(body.modelId, body.providerId, body.model, body.thinkingModeId);
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 });
+    }
+  }
   const provider = getProvider(body.providerId);
   if (!provider) {
     return NextResponse.json({ error: "Unknown providerId." }, { status: 400 });
@@ -67,6 +77,7 @@ export async function POST(request: Request) {
           model: body.model,
           messages: body.messages,
           enableThinking: body.enableThinking,
+          thinkingParams,
         }),
       ),
       signal: request.signal,
@@ -222,19 +233,6 @@ function streamProviderDeltas(
   });
 }
 
-function parseSseEvent(rawEvent: string): StreamEvent {
-  const event: StreamEvent = { event: "message", data: [] };
-  for (const line of rawEvent.split(/\r?\n/)) {
-    if (line.startsWith("event:")) {
-      event.event = line.slice(6).trim() || "message";
-    }
-    if (line.startsWith("data:")) {
-      event.data.push(line.slice(5).trim());
-    }
-  }
-  return event;
-}
-
 function forwardStreamError(
   controller: ReadableStreamDefaultController<Uint8Array>,
   encoder: TextEncoder,
@@ -243,38 +241,6 @@ function forwardStreamError(
   controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ error })}\n\n`));
 }
 
-function readDelta(payload: string) {
-  try {
-    const data = JSON.parse(payload) as {
-      choices?: Array<{
-        delta?: { content?: string; reasoning_content?: string };
-        message?: { content?: string; reasoning_content?: string };
-      }>;
-    };
-    const choice = data.choices?.[0];
-    return {
-      delta: choice?.delta?.content ?? choice?.message?.content ?? "",
-      reasoningDelta: choice?.delta?.reasoning_content ?? choice?.message?.reasoning_content ?? "",
-    };
-  } catch {
-    return { delta: "", reasoningDelta: "", parseError: "Invalid JSON" };
-  }
-}
-
 function truncateForLog(value: string, maxLength = 16_000) {
   return value.length > maxLength ? `${value.slice(0, maxLength)}...[truncated]` : value;
-}
-
-function readError(payload: string) {
-  try {
-    const data = JSON.parse(payload) as {
-      error?: string | { message?: string };
-    };
-    if (typeof data.error === "string") {
-      return data.error;
-    }
-    return data.error?.message ?? "";
-  } catch {
-    return "";
-  }
 }

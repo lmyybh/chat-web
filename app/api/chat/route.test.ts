@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { API_SESSION_COOKIE, API_SESSION_HEADER } from "../../lib/api-session";
 import { resetDbConnectionForTests } from "../../lib/db";
 import { GET as getProviders } from "../providers/route";
+import { getWorkspace, updateModel } from "../../lib/repository";
+import { thinkingPreset } from "../../lib/thinking";
 import { POST } from "./route";
 
 let tempDir = "";
@@ -23,6 +25,30 @@ afterEach(() => {
 });
 
 describe("/api/chat", () => {
+  it("resolves only the saved mode for the requested deployment", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    vi.stubEnv("OPENAI_COMPATIBLE_PROVIDERS", "");
+    const headers = await createSessionJsonHeaders();
+    const model = getWorkspace().models[0];
+    updateModel(model.id, { ...model, thinking: thinkingPreset("deepseek") });
+    const fetch = vi.fn().mockResolvedValue(new Response("data: [DONE]\n\n"));
+    vi.stubGlobal("fetch", fetch);
+    const messages = [{ role: "user", content: "hello" }];
+    const send = (thinkingModeId: string) => POST(new Request("http://localhost/api/chat", {
+      method: "POST", headers,
+      body: JSON.stringify({
+        modelId: model.id, model: model.model, providerId: model.providerId, messages, thinkingModeId,
+        thinkingParams: { rogue: true },
+      }),
+    }));
+    expect((await send("missing")).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await send("max")).status).toBe(200);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      model: model.model, messages, stream: true, thinking: { type: "enabled" }, reasoning_effort: "max",
+    });
+  });
+
   it("returns a clear error when provider API key is missing", async () => {
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("OPENAI_COMPATIBLE_PROVIDERS", "");

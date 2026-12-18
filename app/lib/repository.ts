@@ -1,3 +1,4 @@
+import { ThinkingConfig, thinkingPreset, validateThinking } from "./thinking";
 import { getDb } from "./db";
 import { getProviders } from "./providers";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./types";
 
 type ModelRow = {
+  thinking_config: string | null;
   id: string;
   name: string;
   model: string;
@@ -39,6 +41,7 @@ type ChatRow = {
 };
 
 type MessageRow = {
+  thinking_mode_id: string | null;
   id: string;
   chat_id: string;
   role: ChatRole;
@@ -56,12 +59,14 @@ type MessageRow = {
 };
 
 export type NewModelInput = {
+  thinking?: ThinkingConfig;
   name: string;
   model: string;
   providerId: string;
 };
 
 export type NewMessageInput = {
+  thinkingModeId?: string | null;
   chatId: string;
   role: ChatRole;
   content: string;
@@ -243,9 +248,10 @@ export function createModel(input: NewModelInput) {
   const modelId = uid("model");
   getDb()
     .prepare(
-      "INSERT INTO models (id, name, model, provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO models (id, name, model, provider_id, created_at, updated_at, thinking_config) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .run(modelId, input.name.trim(), input.model.trim(), input.providerId, createdAt, createdAt);
+    .run(modelId, input.name.trim(), input.model.trim(), input.providerId, createdAt, createdAt,
+      JSON.stringify(validateThinking(input.thinking ?? thinkingPreset("none"))));
   return { modelId };
 }
 
@@ -261,8 +267,8 @@ export function updateModel(modelId: string, input: NewModelInput) {
     throw new Error("Model name and id are required.");
   }
   getDb()
-    .prepare("UPDATE models SET name = ?, model = ?, provider_id = ?, updated_at = ? WHERE id = ?")
-    .run(name, model, input.providerId, nowIso(), modelId);
+    .prepare("UPDATE models SET name = ?, model = ?, provider_id = ?, thinking_config = COALESCE(?, thinking_config), updated_at = ? WHERE id = ?")
+    .run(name, model, input.providerId, input.thinking === undefined ? null : JSON.stringify(validateThinking(input.thinking)), nowIso(), modelId);
   return { modelId };
 }
 
@@ -302,9 +308,9 @@ export function appendMessage(input: NewMessageInput) {
   db.transaction(() => {
     db.prepare(
       `INSERT INTO messages
-        (id, chat_id, role, content, reasoning_content, reasoning_started_at, reasoning_ended_at, model_id, model_name_snapshot, status, error, position, created_at, updated_at)
+        (id, chat_id, role, content, reasoning_content, reasoning_started_at, reasoning_ended_at, model_id, model_name_snapshot, thinking_mode_id, status, error, position, created_at, updated_at)
        VALUES (
-         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
          COALESCE((SELECT MAX(position) + 1 FROM messages WHERE chat_id = ?), 0),
          ?, ?
        )`,
@@ -318,6 +324,7 @@ export function appendMessage(input: NewMessageInput) {
       input.reasoningEndedAt ?? null,
       model?.id ?? null,
       model?.name ?? null,
+      input.thinkingModeId ?? null,
       input.status ?? "done",
       input.error ?? null,
       input.chatId,
@@ -412,8 +419,8 @@ export function ensureSeedData() {
       const createdAt = nowIso();
       modelId = uid("model");
       db.prepare(
-        "INSERT INTO models (id, name, model, provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(modelId, "GPT-4o mini", "gpt-4o-mini", provider.id, createdAt, createdAt);
+        "INSERT INTO models (id, name, model, provider_id, created_at, updated_at, thinking_config) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).run(modelId, "GPT-4o mini", "gpt-4o-mini", provider.id, createdAt, createdAt, JSON.stringify(thinkingPreset("none")));
     }
     if (!db.prepare("SELECT id FROM groups WHERE kind = 'default' LIMIT 1").get<{ id: string }>()) {
       createDefaultGroup();
@@ -502,11 +509,24 @@ function buildTitle(content: string) {
   return trimmed.length > 42 ? `${trimmed.slice(0, 42)}...` : trimmed;
 }
 
+function modelThinking(row: ModelRow): ThinkingConfig {
+  return row.thinking_config ? validateThinking(JSON.parse(row.thinking_config)) : thinkingPreset("legacy");
+}
+
+export function getThinkingParams(modelId: string, providerId: string, model: string, modeId: string) {
+  const row = getModelRow(modelId);
+  if (!row || row.provider_id !== providerId || row.model !== model) throw new Error("模型配置已变更，请刷新页面");
+  const mode = modelThinking(row).modes.find(item => item.id === modeId);
+  if (!mode) throw new Error("当前模型没有此思考模式，请刷新页面");
+  return mode.params;
+}
+
 function mapModel(row: ModelRow): ModelConfig {
   return {
     id: row.id,
     name: row.name,
     model: row.model,
+    thinking: modelThinking(row),
     providerId: row.provider_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -554,6 +574,7 @@ function mapMessage(row: MessageRow): ChatMessage {
     reasoningEndedAt: row.reasoning_ended_at,
     modelId: row.model_id,
     modelNameSnapshot: row.model_name_snapshot,
+    thinkingModeId: row.thinking_mode_id,
     status: row.status,
     error: row.error,
     position: row.position,

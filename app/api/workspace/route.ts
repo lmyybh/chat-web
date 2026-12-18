@@ -1,3 +1,4 @@
+import type { ThinkingConfig } from "../../lib/thinking";
 import { NextResponse } from "next/server";
 import { validateApiMutationRequest, withApiSession } from "../../lib/api-security";
 import {
@@ -33,8 +34,8 @@ type WorkspaceAction =
   | { type: "renameChat"; chatId: string; title: string }
   | { type: "moveChat"; chatId: string; groupId: string }
   | { type: "setChatModel"; chatId: string; modelId: string }
-  | { type: "createModel"; name: string; model: string; providerId: string }
-  | { type: "updateModel"; modelId: string; name: string; model: string; providerId: string }
+  | { type: "createModel"; name: string; model: string; providerId: string; thinking?: ThinkingConfig }
+  | { type: "updateModel"; modelId: string; name: string; model: string; providerId: string; thinking?: ThinkingConfig }
   | { type: "deleteModel"; modelId: string }
   | {
       type: "appendMessage";
@@ -45,6 +46,7 @@ type WorkspaceAction =
       reasoningStartedAt?: string | null;
       reasoningEndedAt?: string | null;
       modelId?: string | null;
+      thinkingModeId?: string;
       status?: "done" | "streaming" | "error" | "stopped";
       error?: string | null;
     }
@@ -122,12 +124,14 @@ function runAction(action: WorkspaceAction) {
       return createModel({
         name: action.name,
         model: action.model,
+        thinking: action.thinking,
         providerId: action.providerId,
       });
     case "updateModel":
       return updateModel(action.modelId, {
         name: action.name,
         model: action.model,
+        thinking: action.thinking,
         providerId: action.providerId,
       });
     case "deleteModel":
@@ -141,6 +145,7 @@ function runAction(action: WorkspaceAction) {
         reasoningStartedAt: action.reasoningStartedAt,
         reasoningEndedAt: action.reasoningEndedAt,
         modelId: action.modelId,
+        thinkingModeId: action.thinkingModeId,
         status: action.status,
         error: action.error,
       });

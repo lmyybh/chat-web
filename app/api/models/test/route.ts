@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { inspectCompletion } from "../../../lib/provider-stream";
+import { validateParams } from "../../../lib/thinking";
+import { buildModelTestBody } from "../../../lib/model-call-parameters";
 import { inspect } from "node:util";
 import { validateApiMutationRequest } from "../../../lib/api-security";
 import { getProvider, getProviderAuthHeader } from "../../../lib/providers";
@@ -18,21 +21,30 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Fields providerId and model are required." }, { status: 400 });
   }
 
+  const diagnostic = body.thinkingParams !== undefined;
+  if (diagnostic) {
+    try {
+      validateParams(body.thinkingParams);
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 });
+    }
+  }
   try {
     const provider = getProvider(body.providerId);
     if (!provider) {
       return NextResponse.json({ error: "Unknown providerId." }, { status: 400 });
     }
+    const started = performance.now();
     const response = await fetch(`${provider.baseURL}/chat/completions`, {
       method: "POST",
       headers: { ...getProviderAuthHeader(provider), "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: body.model,
-        messages: [{ role: "user", content: "Reply with OK only." }],
-        stream: false,
-      }),
+      body: JSON.stringify(buildModelTestBody(body.model, body.thinkingParams)),
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]),
     });
+    if (diagnostic && response.ok && response.body) {
+      const metrics = await inspectCompletion(response.body, started);
+      return NextResponse.json({ ok: true, status: response.status, ...metrics });
+    }
     const raw = await response.text();
     const status = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
     if (!response.ok) {

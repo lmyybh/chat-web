@@ -35,7 +35,7 @@ beforeEach(() => {
     if (url === "/gateway/application/api/workspace") {
       if (init?.method === "POST") {
         const action = JSON.parse(init.body as string);
-        workspace.models[0] = { ...workspace.models[0], model: action.model, name: action.name };
+        workspace.models[0] = { ...workspace.models[0], model: action.model, name: action.name, thinking: action.thinking };
       }
       return json({ workspace });
     }
@@ -80,6 +80,34 @@ describe("model tests in settings", () => {
     await act(async () => saving.resolve(await json({ error: "Save failed in full" }, 500)));
     await waitFor(() => expect(screen.getAllByText("Save failed in full").length).toBeGreaterThan(0));
     expect(testCalls()).toHaveLength(0);
+  });
+
+  it("adds distinct modes and keeps the default independent of the expanded editor", async () => {
+    await openSettings();
+    fireEvent.click(screen.getByTitle("编辑模型"));
+    fireEvent.change(screen.getByLabelText("思考参数模板"), { target: { value: "legacy" } });
+    const add = screen.getByText("添加模式");
+    fireEvent.click(add);
+    fireEvent.click(add);
+    const name = screen.getByLabelText("模式名称") as HTMLInputElement;
+    expect(name.value).toBe("新模式 2");
+    expect(document.activeElement).toBe(name);
+    fireEvent.change(name, { target: { value: "新模式" } });
+    expect(name.form?.checkValidity()).toBe(false);
+    fireEvent.change(name, { target: { value: "高" } });
+    fireEvent.change(screen.getByLabelText("请求附加参数（JSON）"), { target: { value: '{"reasoning_effort":"high"}' } });
+    fireEvent.click(screen.getByLabelText("默认模式 高"));
+    fireEvent.click(screen.getByText("上移"));
+    fireEvent.click(screen.getByText("复制"));
+    expect((screen.getByLabelText("模式名称") as HTMLInputElement).value).toBe("高 副本");
+    fireEvent.click(screen.getByText("删除"));
+    fireEvent.click(screen.getByText("撤销"));
+    fireEvent.click(screen.getByTitle("保存模型"));
+    await waitFor(() => expect(workspace.models[0].thinking?.modes).toHaveLength(5));
+    const config = workspace.models[0].thinking!;
+    expect(config.modes.map(m => m.label)).toEqual(["关闭", "开启", "高", "高 副本", "新模式"]);
+    expect(config.defaultMode).toBe(config.modes[2].id);
+    expect(config.modes[3].params).toEqual({ reasoning_effort: "high" });
   });
 
   it("clears success after editing the model ID", async () => {

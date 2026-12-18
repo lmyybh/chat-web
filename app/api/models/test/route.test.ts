@@ -9,15 +9,30 @@ vi.mock("../../../lib/providers", () => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
-function request() {
+function request(thinkingParams?: unknown) {
   return new Request("http://localhost/api/models/test", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ providerId: "test", model: "test-model" }),
+    body: JSON.stringify({ providerId: "test", model: "test-model", thinkingParams }),
   });
 }
 
 describe("model availability test", () => {
+  it("previews streaming parameters and reports observed usage independently", async () => {
+    const stream = [
+      { choices: [{ delta: { reasoning_content: "thinking" } }] },
+      { choices: [{ delta: { content: "OK" } }] },
+      { choices: [], usage: { completion_tokens_details: { reasoning_tokens: 17 } } },
+    ].map(data => "data: " + JSON.stringify(data) + "\n\n").join("");
+    const fetch = vi.fn().mockResolvedValue(new Response(stream));
+    vi.stubGlobal("fetch", fetch);
+    expect((await POST(request({ stream: false }))).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+    const result = await POST(request({ reasoning_effort: "high" }));
+    expect(await result.json()).toMatchObject({ ok: true, reasoning: true, reasoningTokens: 17, firstTokenMs: expect.any(Number) });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ stream: true, reasoning_effort: "high" });
+  });
+
   it("sends a real completion request with the saved provider credentials", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: "OK" } }] })));
     vi.stubGlobal("fetch", fetch);

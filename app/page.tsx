@@ -45,6 +45,8 @@ import { createPortal } from "react-dom";
 import { type Components } from "react-markdown";
 import { MessageMarkdown } from "./message-markdown";
 import { API_SESSION_COOKIE, API_SESSION_HEADER } from "./lib/api-session";
+import { ThinkingEditor } from "./components/thinking-editor";
+import { selectedMode, thinkingPreset, ThinkingConfig } from "./lib/thinking";
 import { ModelRow } from "./components/model-row";
 import { buildCompletionMessages } from "./lib/completion";
 import {
@@ -164,7 +166,7 @@ export default function Home() {
   const [groupFormOpen, setGroupFormOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [defaultPromptDraft, setDefaultPromptDraft] = useState("");
-  const [deepThinkingEnabled, setDeepThinkingEnabled] = useState(false);
+  const [modeChoices, setModeChoices] = useState<Record<string, string>>({});
   const [uiError, setUiError] = useState<string | null>(null);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -255,6 +257,12 @@ export default function Home() {
     const modelId = activeChat?.modelId || lastModelId;
     return workspace.models.find((model) => model.id === modelId) ?? workspace.models[0];
   }, [activeChat?.modelId, lastModelId, workspace]);
+  const thinking = selectedModel?.thinking ?? thinkingPreset("legacy");
+  const modeKey = (activeChat?.id ?? "new") + ":" + selectedModel?.id;
+  const lastMode = activeChat?.messages.findLast(message =>
+    message.role === "assistant" && message.modelId === selectedModel?.id
+  )?.thinkingModeId;
+  const modeId = selectedMode(thinking, modeChoices[modeKey] ?? lastMode).id;
   const selectedProvider = useMemo(
     () => providers.find((provider) => provider.id === selectedProviderId) ?? providers[0] ?? null,
     [providers, selectedProviderId],
@@ -366,6 +374,9 @@ export default function Home() {
 
   function navigateToView(nextView: View, mode: "push" | "replace" = "push") {
     nextUrlSyncMode.current = mode;
+    setModeChoices(current =>
+      Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith("new:"))),
+    );
     setView(nextView);
   }
 
@@ -521,30 +532,44 @@ export default function Home() {
       status: "done",
     });
     nextWorkspace = userData.workspace;
-    await startAssistantStream(nextWorkspace, chatId, deepThinkingEnabled);
+    await startAssistantStream(nextWorkspace, chatId, modeId);
   }
 
-  async function handleResend(message: ChatMessage) {
+  async function handleResend(message: ChatMessage, confirmed = false) {
     const chat = allChats.find((item) => item.id === message.chatId);
     if (!chat || pendingByChat[chat.id]?.status === "streaming") {
       return;
     }
-    const content = editingMessageId === message.id ? editingContent.trim() : message.content.trim();
-    if (!content) {
+    const index = chat.messages.findIndex(item => item.id === message.id);
+    const userMessage = message.role === "assistant" ? chat.messages[index - 1] : message;
+    if (index < 0 || userMessage?.role !== "user") return;
+    const content = editingMessageId === userMessage.id ? editingContent.trim() : userMessage.content;
+    if (!content.trim()) return;
+    if (!confirmed && message.role === "assistant" && index < chat.messages.length - 1) {
+      setConfirmDialog({
+        title: "重新生成回复",
+        description: "将替换此回复并删除后续消息，此操作无法撤销。",
+        confirmLabel: "重新生成",
+        tone: "danger",
+        onConfirm: () => handleResend(message, true),
+      });
       return;
     }
+    const originalMode = message.role === "assistant" && message.modelId === chat.modelId ? message.thinkingModeId : null;
+    const resendMode = thinking.modes.find(item => item.id === originalMode)?.id ?? modeId;
     setEditingMessageId(null);
     setEditingContent("");
     stickToBottom.current = true;
     const data = await runWorkspaceAction({
       type: "editUserMessageAndTruncate",
-      messageId: message.id,
+      messageId: userMessage.id,
       content,
     });
-    await startAssistantStream(data.workspace, chat.id, deepThinkingEnabled);
+    setModeChoices(current => ({ ...current, [modeKey]: resendMode }));
+    await startAssistantStream(data.workspace, chat.id, resendMode);
   }
 
-  async function startAssistantStream(nextWorkspace: Workspace, chatId: string, enableThinking: boolean) {
+  async function startAssistantStream(nextWorkspace: Workspace, chatId: string, thinkingModeId: string) {
     const chat = findChat(nextWorkspace, chatId);
     const group = findGroupForChat(nextWorkspace, chatId);
     const model = chat ? nextWorkspace.models.find((item) => item.id === chat.modelId) : null;
@@ -557,6 +582,7 @@ export default function Home() {
       type: "appendMessage",
       chatId,
       role: "assistant",
+      thinkingModeId,
       content: "",
       modelId: model.id,
       status: "streaming",
@@ -579,7 +605,8 @@ export default function Home() {
           providerId: model.providerId,
           model: model.model,
           messages,
-          enableThinking,
+          modelId: model.id,
+          thinkingModeId,
         }),
         signal: controller.signal,
       });
@@ -946,6 +973,7 @@ export default function Home() {
     try {
       await runWorkspaceAction({
         type: "createModel",
+        thinking: JSON.parse(String(new FormData(event.currentTarget as HTMLFormElement).get("thinking"))),
         name: modelName,
         model: modelId,
         providerId: targetProviderId,
@@ -1023,13 +1051,13 @@ export default function Home() {
     }
   }
 
-  async function testModel(model: ModelConfig, provider: PublicProvider, signal: AbortSignal) {
+  async function testModel(model: string, provider: PublicProvider, signal: AbortSignal, thinkingParams?: Record<string, unknown>) {
     await saveProviderDraft(provider);
     signal.throwIfAborted();
     const response = await fetchWithSessionRetry(apiUrl("/api/models/test"), {
       method: "POST",
       headers: getJsonApiHeaders(),
-      body: JSON.stringify({ providerId: model.providerId, model: model.model }),
+      body: JSON.stringify({ providerId: provider.id, model: model.trim(), thinkingParams }),
       signal,
     });
     const raw = await response.text();
@@ -1038,6 +1066,7 @@ export default function Home() {
     if (!response.ok || data?.ok !== true) {
       throw new Error(typeof data?.error === "string" ? data.error : `HTTP ${response.status}\n\n${raw}`);
     }
+    return data;
   }
 
   async function handleDeleteProvider(provider: PublicProvider) {
@@ -1080,6 +1109,7 @@ export default function Home() {
     try {
       await runWorkspaceAction({
         type: "updateModel",
+        thinking: JSON.parse(String(new FormData(event.currentTarget as HTMLFormElement).get("thinking"))),
         modelId: editingModelId,
         name: editingModelName,
         model: editingModelModel,
@@ -1117,6 +1147,7 @@ export default function Home() {
   }
 
   function startEditingModel(model: ModelConfig) {
+    setModelFormProviderId(null);
     setEditingModelId(model.id);
     setEditingModelName(model.name);
     setEditingModelModel(model.model);
@@ -1297,7 +1328,7 @@ export default function Home() {
                 setEditingMessageId(null);
                 setEditingContent("");
               }}
-              onResend={(message) => void handleResend(message)}
+              onResend={(message) => void handleResend(message).catch(error => showUiError(error, "重新发送失败。"))}
               onCopyText={handleCopyText}
               onStickToBottomChange={updateStickToBottom}
             />
@@ -1329,10 +1360,11 @@ export default function Home() {
             selectedModelId={selectedModel.id}
             selectedModelName={selectedModel.name}
             streaming={activeChat ? activePending?.status === "streaming" : false}
-            deepThinkingEnabled={deepThinkingEnabled}
+            thinking={thinking}
+            modeId={modeId}
             onDraftChange={setDraft}
             onModelChange={handleModelChange}
-            onDeepThinkingChange={setDeepThinkingEnabled}
+            onModeChange={id => setModeChoices(current => ({ ...current, [modeKey]: id }))}
             onSubmit={handleSend}
             onStop={() => activeChat && stopChat(activeChat.id)}
           />
@@ -1560,6 +1592,7 @@ export default function Home() {
                             <form className="model-form inline" onSubmit={(event) => handleAddModel(event, selectedProvider.id)}>
                               <input placeholder="显示名称" value={modelName} onChange={(event) => setModelName(event.target.value)} />
                               <input placeholder="模型 ID" value={modelId} onChange={(event) => setModelId(event.target.value)} />
+                              <ThinkingEditor model={modelId} onTest={(params, signal) => testModel(modelId, selectedProvider, signal, params)} />
                               <div className="model-form-actions">
                                 <button className="text-button compact muted" type="button" onClick={handleCancelAddModel}>
                                   取消
@@ -1578,7 +1611,7 @@ export default function Home() {
                               selectedProviderModels.map((model) => (
                                 <ModelRow
                                   key={`${model.id}:${model.model}:${providerTestRevision}`}
-                                  onTest={(signal) => testModel(model, selectedProvider, signal)}
+                                  onTest={async (signal) => { await testModel(model.model, selectedProvider, signal); }}
                                   model={model}
                                   active={model.id === selectedModel.id}
                                   editing={editingModelId === model.id}
@@ -1591,7 +1624,10 @@ export default function Home() {
                                   onCancelEdit={() => setEditingModelId(null)}
                                   onSelect={() => handleModelChange(model.id)}
                                   onDelete={() => handleDeleteModel(model)}
-                                />
+                                >
+                                  <ThinkingEditor initial={model.thinking} model={editingModelModel}
+                                    onTest={(params, signal) => testModel(editingModelModel, selectedProvider, signal, params)} />
+                                </ModelRow>
                               ))
                             )}
                           </div>
@@ -2603,6 +2639,38 @@ function isNearBottom(element: HTMLElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 80;
 }
 
+function ThinkingPicker({ config, id, onChange }: {
+  config: ThinkingConfig;
+  id: string;
+  onChange: (id: string) => void;
+}) {
+  if (["legacy", "boolean", "template"].includes(config.preset) &&
+      config.modes.length === 2 && config.modes.some(m => m.id === "off") && config.modes.some(m => m.id === "on")) {
+    return <button type="button" className={id === "on" ? "thinking-toggle active" : "thinking-toggle"}
+      aria-pressed={id === "on"} title={id === "on" ? "关闭深度思考" : "开启深度思考"}
+      onClick={() => onChange(id === "on" ? "off" : "on")}>
+      <Brain size={16} />深度思考
+    </button>;
+  }
+  const mode = selectedMode(config, id);
+  return <Select.Root value={id} onValueChange={onChange}>
+    <Select.Trigger aria-label="思考模式" title={mode.label}
+      className={"thinking-toggle mode-picker" + (id === "off" || !Object.keys(mode.params).length ? "" : " active")}>
+      <Brain size={16} /><span>{mode.label}</span><ChevronDown size={14}/>
+    </Select.Trigger>
+    <Select.Portal>
+      <Select.Content className="select-content" position="popper" sideOffset={6}>
+        <Select.Viewport className="select-viewport">
+          {config.modes.map(item => <Select.Item className="select-item mode-option" key={item.id} value={item.id}>
+            <Select.ItemText>{item.label}</Select.ItemText>
+            <Select.ItemIndicator><Check size={14}/></Select.ItemIndicator>
+          </Select.Item>)}
+        </Select.Viewport>
+      </Select.Content>
+    </Select.Portal>
+  </Select.Root>;
+}
+
 function Composer({
   draft,
   models,
@@ -2610,10 +2678,11 @@ function Composer({
   selectedModelId,
   selectedModelName,
   streaming,
-  deepThinkingEnabled,
+  thinking,
+  modeId,
   onDraftChange,
   onModelChange,
-  onDeepThinkingChange,
+  onModeChange,
   onSubmit,
   onStop,
 }: {
@@ -2623,10 +2692,11 @@ function Composer({
   selectedModelId: string;
   selectedModelName: string;
   streaming: boolean;
-  deepThinkingEnabled: boolean;
+  thinking: ThinkingConfig;
+  modeId: string;
   onDraftChange: (draft: string) => void;
   onModelChange: (modelId: string) => void;
-  onDeepThinkingChange: (enabled: boolean) => void;
+  onModeChange: (id: string) => void;
   onSubmit: (event: FormEvent) => void;
   onStop: () => void;
 }) {
@@ -2646,16 +2716,9 @@ function Composer({
       />
       <div className="composer-toolbar">
         <div className="composer-toolbar-left">
-          <button
-            className={deepThinkingEnabled ? "thinking-toggle active" : "thinking-toggle"}
-            type="button"
-            aria-pressed={deepThinkingEnabled}
-            title={deepThinkingEnabled ? "关闭深度思考" : "开启深度思考"}
-            onClick={() => onDeepThinkingChange(!deepThinkingEnabled)}
-          >
-            <Brain size={16} />
-            深度思考
-          </button>
+          {thinking.preset !== "none" && (
+            <ThinkingPicker config={thinking} id={modeId} onChange={onModeChange} />
+          )}
         </div>
         <div className="composer-toolbar-right">
           <ModelSelect

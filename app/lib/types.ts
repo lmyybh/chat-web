@@ -1,3 +1,5 @@
+import type { ThinkingConfig } from "./thinking";
+
 export type ChatRole = "system" | "user" | "assistant";
 
 export type MessageStatus = "done" | "streaming" | "error" | "stopped";
@@ -17,6 +19,7 @@ export type PublicProvider = Pick<ProviderConfig, "id" | "name" | "baseURL"> & {
 };
 
 export type ModelConfig = {
+  thinking?: ThinkingConfig;
   id: string;
   name: string;
   model: string;
@@ -26,6 +29,7 @@ export type ModelConfig = {
 };
 
 export type ChatMessage = {
+  thinkingModeId?: string | null;
   id: string;
   chatId: string;
   role: ChatRole;

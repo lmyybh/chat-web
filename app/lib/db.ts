@@ -93,6 +93,9 @@ function migrate(db: Database) {
 
     CREATE INDEX IF NOT EXISTS idx_chats_group_id ON chats(group_id);
   `);
+  if (!db.prepare("PRAGMA table_info(models)").all<{ name: string }>().some(c => c.name === "thinking_config")) {
+    db.exec("ALTER TABLE models ADD COLUMN thinking_config TEXT");
+  }
   ensureGroupKindColumn(db);
   ensureMessageReasoningColumns(db);
   ensureUniqueMessagePositions(db);
@@ -101,6 +104,9 @@ function migrate(db: Database) {
 
 function ensureMessageReasoningColumns(db: Database) {
   const columns = db.prepare("PRAGMA table_info(messages)").all<{ name: string }>();
+  if (!columns.some(column => column.name === "thinking_mode_id")) {
+    db.exec("ALTER TABLE messages ADD COLUMN thinking_mode_id TEXT");
+  }
   if (!columns.some((column) => column.name === "reasoning_content")) {
     db.exec("ALTER TABLE messages ADD COLUMN reasoning_content TEXT");
   }

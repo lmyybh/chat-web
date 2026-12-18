@@ -1,9 +1,10 @@
 "use client";
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { Check, Pencil, Trash2, X } from "lucide-react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { Pencil, Trash2 } from "lucide-react";
 import { ModelConfig } from "../lib/types";
 
 export function ModelRow({
+  children,
   model,
   active,
   editing,
@@ -18,6 +19,7 @@ export function ModelRow({
   onDelete,
   onTest,
 }: {
+  children?: ReactNode;
   model: ModelConfig;
   active: boolean;
   editing: boolean;
@@ -60,13 +62,10 @@ export function ModelRow({
       <form className="model-edit-row" onSubmit={onSubmitEdit}>
         <input placeholder="显示名称" value={editingName} onChange={(event) => onEditingNameChange(event.target.value)} />
         <input placeholder="模型 ID" value={editingModel} onChange={(event) => onEditingModelChange(event.target.value)} />
+        {children}
         <div className="model-edit-actions">
-          <button className="icon-button" title="保存模型">
-            <Check size={15} />
-          </button>
-          <button className="icon-button cancel-icon-button" type="button" title="取消" onClick={onCancelEdit}>
-            <X size={15} />
-          </button>
+          <button className="text-button compact muted" type="button" onClick={onCancelEdit}>取消</button>
+          <button className="primary-button" type="submit" title="保存模型">保存模型</button>
         </div>
       </form>
     );
